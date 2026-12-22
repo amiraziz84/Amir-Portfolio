@@ -15,16 +15,23 @@ const Skill = require('./models/Skill')
 const errorHandler = require('./middleware/errorHandler')
 
 const app = express()
+
+// Vercel proxy ke peeche rate limiter ko sahi IP mile
+app.set('trust proxy', 1)
+
 const allowedOrigins = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:5173')
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean)
+
+// is project ke Vercel preview URLs
+const previewRegex = /^https:\/\/amir-portfolio[a-z0-9-]*-web-s-projects-1a9a631a\.vercel\.app$/
 
 app.use(helmet())
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin || allowedOrigins.includes(origin) || previewRegex.test(origin)) {
         return callback(null, true)
       }
 
@@ -50,34 +57,38 @@ async function ensureDatabase(req, res, next) {
   }
 }
 
-app.get('/api/portfolio', ensureDatabase, async (req, res) => {
-  const [profile, projects, experiences, services, allSkills] = await Promise.all([
-    Portfolio.findOne({ key: 'main' }).lean(),
-    Project.find().sort({ order: 1, name: 1 }).lean(),
-    Experience.find().sort({ order: 1, _id: 1 }).lean(),
-    Service.find().sort({ order: 1, title: 1 }).lean(),
-    Skill.find().sort({ order: 1, name: 1 }).lean(),
-  ])
+app.get('/api/portfolio', ensureDatabase, async (req, res, next) => {
+  try {
+    const [profile, projects, experiences, services, allSkills] = await Promise.all([
+      Portfolio.findOne({ key: 'main' }).lean(),
+      Project.find().sort({ order: 1, name: 1 }).lean(),
+      Experience.find().sort({ order: 1, _id: 1 }).lean(),
+      Service.find().sort({ order: 1, title: 1 }).lean(),
+      Skill.find().sort({ order: 1, name: 1 }).lean(),
+    ])
 
-  if (!profile) {
-    const error = new Error('Portfolio data is not set up yet. Run "npm run seed" in the backend folder.')
-    error.statusCode = 503
-    throw error
+    if (!profile) {
+      const error = new Error('Portfolio data is not set up yet. Run "npm run seed" in the backend folder.')
+      error.statusCode = 503
+      throw error
+    }
+
+    res.json({
+      success: true,
+      data: {
+        profile,
+        projects,
+        experiences,
+        services,
+        skills: allSkills.filter((skill) => skill.category === 'Main'),
+        additionalSkills: allSkills
+          .filter((skill) => skill.category === 'Additional')
+          .map((skill) => skill.name),
+      },
+    })
+  } catch (error) {
+    next(error)
   }
-
-  res.json({
-    success: true,
-    data: {
-      profile,
-      projects,
-      experiences,
-      services,
-      skills: allSkills.filter((skill) => skill.category === 'Main'),
-      additionalSkills: allSkills
-        .filter((skill) => skill.category === 'Additional')
-        .map((skill) => skill.name),
-    },
-  })
 })
 
 const contactLimiter = rateLimit({
@@ -88,34 +99,38 @@ const contactLimiter = rateLimit({
   message: { success: false, message: 'Too many messages sent. Please try again later.' },
 })
 
-app.post('/api/contact', contactLimiter, ensureDatabase, async (req, res) => {
-  const { name, email, message } = req.body || {}
-  const cleanName = typeof name === 'string' ? name.trim() : ''
-  const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
-  const cleanMessage = typeof message === 'string' ? message.trim() : ''
+app.post('/api/contact', contactLimiter, ensureDatabase, async (req, res, next) => {
+  try {
+    const { name, email, message } = req.body || {}
+    const cleanName = typeof name === 'string' ? name.trim() : ''
+    const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
+    const cleanMessage = typeof message === 'string' ? message.trim() : ''
 
-  if (!cleanName || cleanName.length > 100) {
-    return res.status(400).json({ success: false, message: 'Name is required and must be 100 characters or fewer.' })
+    if (!cleanName || cleanName.length > 100) {
+      return res.status(400).json({ success: false, message: 'Name is required and must be 100 characters or fewer.' })
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return res.status(400).json({ success: false, message: 'Please provide a valid email address.' })
+    }
+
+    if (!cleanMessage || cleanMessage.length > 5000) {
+      return res.status(400).json({ success: false, message: 'Message is required and must be 5000 characters or fewer.' })
+    }
+
+    const contact = await Contact.create({
+      name: cleanName,
+      email: cleanEmail,
+      message: cleanMessage,
+    })
+
+    res.status(201).json({
+      success: true,
+      data: { id: contact.id, message: 'Your message has been received.' },
+    })
+  } catch (error) {
+    next(error)
   }
-
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-    return res.status(400).json({ success: false, message: 'Please provide a valid email address.' })
-  }
-
-  if (!cleanMessage || cleanMessage.length > 5000) {
-    return res.status(400).json({ success: false, message: 'Message is required and must be 5000 characters or fewer.' })
-  }
-
-  const contact = await Contact.create({
-    name: cleanName,
-    email: cleanEmail,
-    message: cleanMessage,
-  })
-
-  res.status(201).json({
-    success: true,
-    data: { id: contact.id, message: 'Your message has been received.' },
-  })
 })
 
 app.use((req, res) => {

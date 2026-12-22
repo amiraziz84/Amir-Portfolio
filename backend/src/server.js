@@ -41,7 +41,16 @@ app.get('/api/health', (req, res) => {
   res.json({ success: true, data: { status: 'ok' } })
 })
 
-app.get('/api/portfolio', async (req, res) => {
+async function ensureDatabase(req, res, next) {
+  try {
+    await connectDB()
+    next()
+  } catch (error) {
+    next(error)
+  }
+}
+
+app.get('/api/portfolio', ensureDatabase, async (req, res) => {
   const [profile, projects, experiences, services, allSkills] = await Promise.all([
     Portfolio.findOne({ key: 'main' }).lean(),
     Project.find().sort({ order: 1, name: 1 }).lean(),
@@ -79,7 +88,7 @@ const contactLimiter = rateLimit({
   message: { success: false, message: 'Too many messages sent. Please try again later.' },
 })
 
-app.post('/api/contact', contactLimiter, async (req, res) => {
+app.post('/api/contact', contactLimiter, ensureDatabase, async (req, res) => {
   const { name, email, message } = req.body || {}
   const cleanName = typeof name === 'string' ? name.trim() : ''
   const cleanEmail = typeof email === 'string' ? email.trim().toLowerCase() : ''
